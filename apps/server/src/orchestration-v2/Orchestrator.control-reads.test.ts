@@ -5,6 +5,7 @@ import {
   CommandId,
   MessageId,
   EventId,
+  IN_REVIEW_THREAD_TAG,
   NodeId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderTurn,
@@ -3675,4 +3676,65 @@ it.effect("a message waits for the worktree a launch is still preparing", () =>
     assert.equal(projection.thread.worktreePath, "/repo-worktrees/t3-send-before-bind");
     assert.lengthOf(projection.runs, 1);
   }).pipe(Effect.provide(Layer.mergeAll(layerTest, WorktreeSetupTracker.layer))),
+);
+
+it.effect("a sent message or a settle takes a thread out of In review", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:in-review");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-in-review"),
+      threadId,
+      projectId: ProjectId.make("project:in-review"),
+      title: "Ready for review",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const markInReview = (id: string) =>
+      orchestrator.dispatch({
+        type: "thread.tag.set",
+        commandId: CommandId.make(id),
+        threadId,
+        tag: IN_REVIEW_THREAD_TAG,
+        tagged: true,
+      });
+    const tags = () =>
+      projections.getThreadShell(threadId).pipe(Effect.map((thread) => thread?.tags ?? []));
+
+    yield* markInReview("review-before-message");
+    assert.deepEqual(yield* tags(), [IN_REVIEW_THREAD_TAG]);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("continue-from-review"),
+      threadId,
+      messageId: MessageId.make("continue-from-review"),
+      text: "The reviewer asked for a change",
+      attachments: [],
+      dispatchMode: { type: "defer_start" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    assert.deepEqual(yield* tags(), []);
+    yield* orchestrator.dispatch({
+      type: "run.interrupt",
+      commandId: CommandId.make("interrupt-in-review"),
+      threadId,
+      runId: (yield* projections.getThreadProjection(threadId)).runs[0]!.id,
+    });
+
+    yield* markInReview("review-before-settle");
+    yield* orchestrator.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("settle-from-review"),
+      threadId,
+    });
+    assert.deepEqual(yield* tags(), []);
+  }).pipe(Effect.provide(layerTest)),
 );
